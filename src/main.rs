@@ -111,3 +111,97 @@ fn in_cwd(name: &str) -> io::Result<PathBuf> {
     let cwd = env::current_dir()?.canonicalize()?;
     Ok(cwd.join(name))
 }
+// Namrata
+// ===== CLI / main =====
+
+fn run_interactive() -> i32 {
+    println!("Please enter your file name:");
+    let mut filename = String::new();
+    if io::stdin().read_line(&mut filename).is_err() {
+        eprintln!("Error: failed to read filename");
+        return 1;
+    }
+    let filename = filename.trim();
+
+    println!("Please enter your command (backup, restore, delete):");
+    let mut command = String::new();
+    if io::stdin().read_line(&mut command).is_err() {
+        eprintln!("Error: failed to read command");
+        return 1;
+    }
+    let command = command.trim().to_lowercase();
+
+    let res = match command.as_str() {
+        "backup" => backup_file(filename).map(|p| format!("Your backup created: {}", p.display())),
+        "restore" => restore_file(filename).map(|p| format!("File restored: {}", p.display())),
+        "delete" => delete_file(filename, None).map(|_| "File deleted.".to_string()),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "unknown command",
+        )),
+    };
+
+    match res {
+        Ok(msg) => {
+            println!("{}", msg);
+            0
+        }
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            1
+        }
+    }
+}
+
+fn print_usage(program: &str) {
+    eprintln!("Usage: {p} <filename> <backup|restore|delete> [--yes]
+Examples:
+  {p} sample.txt backup
+  {p} sample.txt restore
+  {p} sample.txt delete --yes", p = program);
+}
+
+fn run_args(args: &[String]) -> i32 {
+    if args.len() < 3 || args.len() > 4 {
+        print_usage(&args[0]);
+        return 1;
+    }
+    let filename = &args[1];
+    let command = args[2].to_lowercase();
+    let confirm = if args.len() == 4 && args[3] == "--yes" {
+        Some("yes")
+    } else {
+        None
+    };
+
+    let res = match command.as_str() {
+        "backup" => backup_file(filename).map(|p| format!("Backup created: {}", p.display())),
+        "restore" => restore_file(filename).map(|p| format!("Restored: {}", p.display())),
+        "delete" => delete_file(filename, confirm).map(|_| "File deleted.".to_string()),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "unknown command",
+        )),
+    };
+
+    match res {
+        Ok(msg) => {
+            println!("{}", msg);
+            0
+        }
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            1
+        }
+    }
+}
+
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    let code = if args.len() == 1 {
+        run_interactive()
+    } else {
+        run_args(&args)
+    };
+    std::process::exit(code);
+}
