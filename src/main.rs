@@ -111,6 +111,141 @@ fn in_cwd(name: &str) -> io::Result<PathBuf> {
     let cwd = env::current_dir()?.canonicalize()?;
     Ok(cwd.join(name))
 }
+
+// Kasmira
+
+/// Ensure the path points to a regular file and is not a symlink.
+fn require_regular_nosymlink(p: &Path) -> io::Result<()> {
+    let meta = fs::symlink_metadata(p)?;
+    if meta.file_type().is_symlink() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "symlink not allowed",
+        ));
+    }
+    if !meta.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    Ok(())
+}
+
+/// Build "<name>.bak" next to the file (append; do not replace extension).
+fn bak_path_for(p: &Path) -> io::Result<PathBuf> {
+    let fname = p
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "bad filename"))?;
+    let mut s = fname.to_string_lossy().into_owned();
+    s.push_str(".bak");
+    Ok(p.with_file_name(s))
+}
+
+// ===== Operations =====
+
+fn backup_file(filename: &str) -> io::Result<PathBuf> {
+    let name = validate_filename_only(filename)?;
+    let src = in_cwd(&name)?;
+    if !src.exists() {
+        let e = io::Error::new(io::ErrorKind::NotFound, "source file does not exist");
+        log_tsv("ERROR", "backup", Some(&src), None, "error", &e.to_string());
+        return Err(e);
+    }
+    require_regular_nosymlink(&src)?;
+
+    let bak = bak_path_for(&src)?;
+    if bak.exists() {
+        let e = io::Error::new(io::ErrorKind::AlreadyExists, "backup already exists");
+        log_tsv("ERROR", "backup", Some(&src), Some(&bak), "error", &e.to_string());
+        return Err(e);
+    }
+
+    fs::copy(&src, &bak)?;
+    log_tsv("INFO", "backup", Some(&src), Some(&bak), "ok", "created");
+    Ok(bak)
+}
+
+fn restore_file(filename: &str) -> io::Result<PathBuf> {
+    let name = validate_filename_only(filename)?;
+    let dst = in_cwd(&name)?;
+    let bak = bak_path_for(&dst)?;
+    if !bak.exists() {
+        let e = io::Error::new(io::ErrorKind::NotFound, "backup file does not exist");
+        log_tsv("ERROR", "restore", Some(&bak), Some(&dst), "error", &e.to_string());
+        return Err(e);
+    }
+    require_regular_nosymlink(&bak)?;
+
+    // If destination exists and is a symlink, refuse.
+    if dst.exists() {
+        if fs::symlink_metadata(&dst)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false)
+        {
+            let e = io::Error::new(io::ErrorKind::PermissionDenied, "target is a symlink");
+            log_tsv("ERROR", "restore", Some(&bak), Some(&dst), "error", &e.to_string());
+            return Err(e);
+        }
+    }
+
+    // Atomic-ish: write to tmp in same dir, then rename over.
+    let tmp = dst.with_extension("tmprestore");
+    let mut in_f = File::open(&bak)?;
+    let mut out_f = File::create(&tmp)?;
+    std::io::copy(&mut in_f, &mut out_f)?;
+
+    match fs::rename(&tmp, &dst) {
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            fs::remove_file(&dst)?;
+            fs::rename(&tmp, &dst)?;
+        }
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            log_tsv("ERROR", "restore", Some(&bak), Some(&dst), "error", &e.to_string());
+            return Err(e);
+        }
+    }
+
+    log_tsv("INFO", "restore", Some(&bak), Some(&dst), "ok", "restored");
+    Ok(dst)
+}
+
+fn delete_file(filename: &str, confirm_input: Option<&str>) -> io::Result<()> {
+    let name = validate_filename_only(filename)?;
+    let target = in_cwd(&name)?;
+    if !target.exists() {
+        let e = io::Error::new(io::ErrorKind::NotFound, "file does not exist");
+        log_tsv("ERROR", "delete", Some(&target), None, "error", &e.to_string());
+        return Err(e);
+    }
+    require_regular_nosymlink(&target)?;
+
+    let confirmed = match confirm_input {
+        Some(s) => s.eq_ignore_ascii_case("yes"),
+        None => {
+            print!("Are you sure you want to delete {}? (yes/no): ", target.display());
+            let _ = io::stdout().flush();
+            let mut input = String::new();
+            io::stdin().read_line(&mut input)?;
+            input.trim().eq_ignore_ascii_case("yes")
+        }
+    };
+
+    if confirmed {
+        fs::remove_file(&target)?;
+        log_tsv("INFO", "delete", Some(&target), None, "ok", "deleted");
+        Ok(())
+    } else {
+        log_tsv("INFO", "delete", Some(&target), None, "cancelled", "user declined");
+        Err(io::Error::new(
+            io::ErrorKind::Other,
+            "deletion not confirmed",
+        ))
+    }
+}
+
 // Namrata
 // ===== CLI / main =====
 
